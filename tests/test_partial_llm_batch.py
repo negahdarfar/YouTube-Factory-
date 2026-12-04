@@ -29,6 +29,15 @@ class FakeResponse:
 
 
 class PartialBatchTests(unittest.TestCase):
+    def test_short_script_retry_instruction_is_specific(self):
+        instruction = MODULE.retry_instruction_for_error(
+            "video_script must contain 120-145 words for a 45-60 second Short, got 91"
+        )
+        self.assertIn("91 words", instruction)
+        self.assertIn("exactly 135 whitespace-separated words", instruction)
+
+    def test_other_validation_errors_do_not_change_retry_prompt(self):
+        self.assertEqual(MODULE.retry_instruction_for_error("Empty required SEO field"), "")
     def test_partial_provider_batch_is_rejected_for_failover(self):
         response = {
             "choices": [

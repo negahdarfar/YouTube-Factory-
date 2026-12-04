@@ -123,6 +123,19 @@ def output_token_budget():
         requested = 6000
     return max(4096, min(requested, 8192))
 
+def retry_instruction_for_error(error):
+    """Return a focused correction when a provider misses the narration length gate."""
+    match = re.search(r"video_script must contain 120-145 words.*?got (\d+)", str(error))
+    if not match:
+        return ""
+    return (
+        "RETRY CORRECTION: The previous item's narration failed validation at "
+        f"{match.group(1)} words. Regenerate the complete item with a video_script of exactly "
+        "135 whitespace-separated words. Count the words before returning the JSON. "
+        "Keep all required metadata fields and return only the requested JSON object."
+    )
+
+
 def generate_batch(topics, language, model, key, research=None, api_base_url=None, api_key=None, api_model="auto", api_provider="FreeLLMAPI", max_attempts=3, repair_missing=True):
     topic_text = "\\n".join(f"{i}. {topic}" for i, topic in enumerate(topics, 1))
     research_by_topic = {}
@@ -268,14 +281,18 @@ Exactly one indexed item per input topic. Each script MUST contain 130-140 spoke
                     )
             return result
         except (ValueError, KeyError, TypeError) as exc:
-            if attempt == 2:
-                raise RuntimeError(f"{provider} returned invalid content after three attempts: {exc}") from exc
+            if attempt == max(1, max_attempts) - 1:
+                raise RuntimeError(f"{provider} returned invalid content after {attempt + 1} attempt(s): {exc}") from exc
             delay = 2 ** (attempt + 1)
             print(
-                f"{provider.upper()}_INVALID_CONTENT; retrying in {delay}s (attempt {attempt + 2}/3).",
+                f"{provider.upper()}_INVALID_CONTENT: {exc}; retrying in {delay}s "
+                f"(attempt {attempt + 2}/{max(1, max_attempts)}).",
                 file=sys.stderr,
                 flush=True,
             )
+            correction = retry_instruction_for_error(exc)
+            if correction:
+                prompt = f"{prompt}\n\n{correction}"
             time.sleep(delay)
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:2000]
