@@ -125,7 +125,7 @@ def output_token_budget():
 
 def retry_instruction_for_error(error):
     """Return a focused correction when a provider misses the narration length gate."""
-    match = re.search(r"video_script must contain 120-145 words.*?got (\\d+)", str(error))
+    match = re.search(r"video_script must contain 120-145 words.*?got (\d+)", str(error))
     if not match:
         return ""
     return (
@@ -292,7 +292,7 @@ Exactly one indexed item per input topic. Each script MUST contain 130-140 spoke
             )
             correction = retry_instruction_for_error(exc)
             if correction:
-                prompt = f"{prompt}\\n\\n{correction}"
+                prompt = f"{prompt}\n\n{correction}"
             time.sleep(delay)
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:2000]
