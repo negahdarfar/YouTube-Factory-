@@ -110,31 +110,46 @@ def normalize_item(item, topic):
 
 
 
-def output_token_budget():
-    """Reserve enough output space for four full scripts and SEO records.
+def output_token_budget(item_count=1):
+    """Bound output size for the actual request shape.
 
-    Clamp the override so a misconfigured workflow cannot request an unbounded
-    response. The default is intentionally above the old 2,400-token ceiling,
-    which truncated multi-topic responses before all narration could be emitted.
+    Production asks one provider for one topic at a time, so 3,072 tokens is a
+    generous ceiling for one narration and its SEO fields. Keep the historical
+    6,000-token default for callers that still submit a multi-topic batch.
     """
+    default_budget = "3072" if item_count <= 1 else "6000"
     try:
-        requested = int(os.getenv("SEO_MAX_OUTPUT_TOKENS", "6000"))
+        requested = int(os.getenv("SEO_MAX_OUTPUT_TOKENS", default_budget))
     except (TypeError, ValueError):
-        requested = 6000
-    return max(4096, min(requested, 8192))
+        requested = int(default_budget)
+    return max(2048, min(requested, 8192))
 
-def retry_instruction_for_error(error):
-    """Return a focused correction when a provider misses the narration length gate."""
+
+def retry_instruction_for_error(error, item_count=1):
+    """Return a focused correction when a provider returns invalid content."""
+    error_text = str(error).casefold()
     match = re.search(r"video_script must contain 120-145 words.*?got (\d+)", str(error))
-    if not match:
-        return ""
-    return (
-        "RETRY CORRECTION: The previous item's narration failed validation at "
-        f"{match.group(1)} words. Regenerate the complete item with a video_script of exactly "
-        "135 whitespace-separated words. Count the words before returning the JSON. "
-        "Keep all required metadata fields and return only the requested JSON object."
-    )
-
+    if match:
+        return (
+            "RETRY CORRECTION: The previous item's narration failed validation at "
+            f"{match.group(1)} words. Regenerate the complete item with a video_script of exactly "
+            "135 whitespace-separated words. Count the words before returning the JSON. "
+            "Keep all required metadata fields and return only the requested JSON object."
+        )
+    if any(marker in error_text for marker in (
+        "no json object", "expecting value", "extra data", "unterminated string",
+        "invalid \\escape", "property name enclosed in double quotes"
+    )):
+        expected = max(1, item_count)
+        return (
+            "RETRY CORRECTION: The previous response was not parseable JSON. Return only one "
+            "complete JSON object with no preface, markdown fence, or trailing commentary. "
+            "Use double-quoted keys and strings, escape quotes inside strings, and include an "
+            f"items array containing exactly {expected} item(s) with indices "
+            f"{', '.join(str(i) for i in range(1, expected + 1))}. Follow the requested schema "
+            "exactly, including a 120-145 word video_script for every item."
+        )
+    return ""
 
 def generate_batch(topics, language, model, key, research=None, api_base_url=None, api_key=None, api_model="auto", api_provider="FreeLLMAPI", max_attempts=3, repair_missing=True):
     topic_text = "\\n".join(f"{i}. {topic}" for i, topic in enumerate(topics, 1))
@@ -184,7 +199,7 @@ Exactly one indexed item per input topic. Each script MUST contain 130-140 spoke
                 {"role": "user", "content": prompt},
             ],
             "temperature": 0.25,
-            "max_tokens": output_token_budget(),
+            "max_tokens": output_token_budget(len(topics)),
             "response_format": {"type": "json_object"},
         }
         request_url = api_base_url.rstrip("/") + "/chat/completions"
@@ -196,7 +211,7 @@ Exactly one indexed item per input topic. Each script MUST contain 130-140 spoke
     else:
         payload = {
             "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"responseMimeType": "application/json", "maxOutputTokens": output_token_budget()}
+            "generationConfig": {"responseMimeType": "application/json", "maxOutputTokens": output_token_budget(len(topics))}
         }
         request_url = f"{API_ROOT}/{model}:generateContent?key={key}"
         request_headers = {"Content-Type": "application/json"}
@@ -290,9 +305,13 @@ Exactly one indexed item per input topic. Each script MUST contain 130-140 spoke
                 file=sys.stderr,
                 flush=True,
             )
-            correction = retry_instruction_for_error(exc)
+            correction = retry_instruction_for_error(exc, len(topics))
             if correction:
                 prompt = f"{prompt}\n\n{correction}"
+                if "messages" in payload:
+                    payload["messages"][-1]["content"] = prompt
+                else:
+                    payload["contents"][0]["parts"][0]["text"] = prompt
             time.sleep(delay)
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:2000]
