@@ -308,6 +308,10 @@ Exactly one indexed item per input topic. Each script MUST contain 130-140 spoke
             correction = retry_instruction_for_error(exc, len(topics))
             if correction:
                 prompt = f"{prompt}\n\n{correction}"
+                if "messages" in payload:
+                    payload["messages"][-1]["content"] = prompt
+                else:
+                    payload["contents"][0]["parts"][0]["text"] = prompt
             time.sleep(delay)
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:2000]
